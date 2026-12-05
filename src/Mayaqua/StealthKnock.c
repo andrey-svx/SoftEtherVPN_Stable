@@ -37,6 +37,7 @@ static UCHAR g_knock_key[STEALTH_KNOCK_KEY_SIZE];
 static UINT64 g_last_poll_tick = 0;
 #ifdef	OS_UNIX
 static time_t g_last_mode_mtime = 0;
+static long g_last_mode_nsec = 0;
 static off_t g_last_mode_size = -1;
 #endif
 
@@ -101,6 +102,32 @@ static UINT64 StealthReadBe64(const UCHAR src[8])
 		| ((UINT64)src[5] << 16)
 		| ((UINT64)src[6] << 8)
 		| ((UINT64)src[7]);
+}
+
+static void StealthTrimAsciiWs(char *s)
+{
+	UINT len, start = 0, i;
+	if (s == NULL)
+	{
+		return;
+	}
+	len = StrLen(s);
+	while (start < len && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n'))
+	{
+		start++;
+	}
+	while (len > start && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
+	{
+		len--;
+	}
+	if (start > 0)
+	{
+		for (i = 0; i < len - start; i++)
+		{
+			s[i] = s[start + i];
+		}
+	}
+	s[len - start] = '\0';
 }
 
 static int StealthHexNibble(char c)
@@ -210,7 +237,7 @@ static void StealthLoadKeyUnlocked(void)
 		char text[128];
 		Copy(text, raw, (UINT)n);
 		text[n] = '\0';
-		Trim(text);
+		StealthTrimAsciiWs(text);
 		if (StealthDecodeHex32(text, StrLen(text), g_knock_key))
 		{
 			g_has_knock_key = true;
@@ -249,32 +276,40 @@ static void StealthRefreshStateUnlocked(bool force)
 	{
 		g_strict_mode = false;
 		g_last_mode_mtime = 0;
+		g_last_mode_nsec = 0;
 		g_last_mode_size = -1;
 		return;
 	}
 
-	if (force || st.st_mtime != g_last_mode_mtime || st.st_size != g_last_mode_size)
 	{
-		int fd = open(STEALTH_KNOCK_MODE_PATH, O_RDONLY);
-		if (fd >= 0)
+		long mtime_nsec = 0;
+#ifdef	UNIX_LINUX
+		mtime_nsec = (long)st.st_mtim.tv_nsec;
+#endif
+		if (force || st.st_mtime != g_last_mode_mtime || mtime_nsec != g_last_mode_nsec || st.st_size != g_last_mode_size)
 		{
-			char mode_buf[64];
-			ssize_t r;
-			Zero(mode_buf, sizeof(mode_buf));
-			r = read(fd, mode_buf, sizeof(mode_buf) - 1);
-			close(fd);
-			if (r > 0)
+			int fd = open(STEALTH_KNOCK_MODE_PATH, O_RDONLY);
+			if (fd >= 0)
 			{
-				mode_buf[r] = '\0';
-				Trim(mode_buf);
-				g_strict_mode = (StrCmpi(mode_buf, "strict") == 0);
+				char mode_buf[64];
+				ssize_t r;
+				Zero(mode_buf, sizeof(mode_buf));
+				r = read(fd, mode_buf, sizeof(mode_buf) - 1);
+				close(fd);
+				if (r > 0)
+				{
+					mode_buf[r] = '\0';
+					StealthTrimAsciiWs(mode_buf);
+					g_strict_mode = (StrCmpi(mode_buf, "strict") == 0);
+				}
+				else
+				{
+					g_strict_mode = false;
+				}
+				g_last_mode_mtime = st.st_mtime;
+				g_last_mode_nsec = mtime_nsec;
+				g_last_mode_size = st.st_size;
 			}
-			else
-			{
-				g_strict_mode = false;
-			}
-			g_last_mode_mtime = st.st_mtime;
-			g_last_mode_size = st.st_size;
 		}
 	}
 #else
@@ -408,7 +443,7 @@ static bool StealthComputeKnockMac(
 	}
 
 	StrCpy(method_norm, sizeof(method_norm), (char *)method);
-	Trim(method_norm);
+	StealthTrimAsciiWs(method_norm);
 	for (i = 0; method_norm[i] != '\0'; i++)
 	{
 		if (method_norm[i] >= 'a' && method_norm[i] <= 'z')
@@ -418,7 +453,7 @@ static bool StealthComputeKnockMac(
 	}
 
 	StrCpy(host_norm, sizeof(host_norm), (char *)host);
-	Trim(host_norm);
+	StealthTrimAsciiWs(host_norm);
 	for (i = 0; host_norm[i] != '\0'; i++)
 	{
 		if (host_norm[i] >= 'A' && host_norm[i] <= 'Z')
