@@ -16089,6 +16089,10 @@ bool DetectIsServerSoftEtherVPN(SOCK *s)
 	{
 		return false;
 	}
+	if (StealthKnockHasKey())
+	{
+		return true;
+	}
 
 	IPToStr(ip_str, sizeof(ip_str), &s->RemoteIP);
 
@@ -16465,9 +16469,9 @@ SOCK *ConnectEx4(char *hostname, UINT port, UINT timeout, bool *cancel_flag, cha
 		}
 	}
 
-	if (IsZeroIp(&ip4) == false && IsIPLocalHostOrMySelf(&ip4))
+	if ((IsZeroIp(&ip4) == false && IsIPLocalHostOrMySelf(&ip4)) || StealthKnockHasKey())
 	{
-		// NAT-T isn't used in the case of connection to localhost
+		// NAT-T / RUDP / X-VPN probe disabled when stealth knock is configured or on localhost
 		force_use_natt = false;
 		use_natt = false;
 	}
