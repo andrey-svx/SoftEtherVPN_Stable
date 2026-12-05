@@ -333,6 +333,20 @@ struct SESSION
 	UINT LightRecvFilterMac;		// Light receive filter MAC address
 	UINT LightRecvFilterIPv4_1;		// Light receive filter IPv4 address #1
 	UINT LightRecvFilterIPv4_2;		// Light receive filter IPv4 address #2
+
+	// Regulator & anonymized in-band telemetry state
+	char ConsumerSlot[16];			// HMAC-SHA256(slot_key, lower(user))[:6] hex
+	char SessionNonce[16];			// SHA256(SessionKey)[:6] hex
+	UINT NextConnSeq;				// Monotonic TCP socket sequence
+	UINT RegAqmDropsTotal;			// Per-session AQM drop-head counter
+	UINT RegAqmDropsReported;		// Last reported AQM drop count in PONG
+	UCHAR PrevCloseReason;			// Previous closed socket reason code
+	UCHAR PrevCloseReportLeft;		// Remaining PONG reports of PrevCloseReason
+	UINT PrevCloseRxAgeMs;			// Previous closed socket rx age (ms)
+	UINT64 LastClientRoamingTick;	// Last roaming / additional_connect activity tick
+	UINT64 LastSlotStatTick;		// Last periodic slot_stat emission tick
+	bool EndLogged;					// Whether sess_end event was emitted
+	void *TelemReasm;				// Per-session client TELEM reassembly buffer
 };
 
 // Password dialog

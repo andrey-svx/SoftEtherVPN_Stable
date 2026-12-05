@@ -221,6 +221,14 @@ struct TCPSOCK
 	CRYPT *RecvKey;					// Reception key
 	UINT64 DisconnectTick;			// Time to disconnect this connection
 	UINT64 EstablishedTick;			// Establishment time
+	UINT ConnSeq;					// Server socket sequence within session
+	USHORT ClientConnSeq;			// Client-reported socket sequence
+	bool CloseLogged;				// Whether close event was emitted
+	bool PendingPong;				// Stealth PONG pending flag
+	UINT PendingPongSeq;			// Echoed PING sequence
+	UINT64 PendingPongClientTxMs;	// Echoed client monotonic tx ms
+	UINT64 PendingPongRxTick;		// Server tick when PING arrived
+	UINT64 PendingPongSendAfterTick;// Earliest idle send tick for stealth micro-hold
 };
 
 // TCP communication data structure
@@ -253,6 +261,7 @@ struct BLOCK
 	UINT Param1;					// Parameter 1
 	bool IsFlooding;				// Is flooding packet
 	UCHAR RawFlagRetUdpAccel;		// Raw flag returned by UDP accel
+	UINT64 EnqueueTick;				// Enqueue timestamp for per-session AQM
 };
 
 // Connection structure

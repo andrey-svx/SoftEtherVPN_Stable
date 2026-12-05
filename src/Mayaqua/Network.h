@@ -317,6 +317,9 @@ struct SOCK
 	UCHAR Ssl_Init_Async_SendAlert[2];	// Initial state of SSL send_alert
 	SSL_ACCEPT_SETTINGS SslAcceptSettings;	// SSL Accept Settings
 	bool RawIP_HeaderIncludeFlag;
+	UCHAR LastDisconnectReason;	// Disconnect classification captured before closesocket
+	UINT LastTcpRttMs;			// Final kernel TCP_INFO RTT (ms)
+	UINT LastTcpRetrans;		// Final kernel TCP_INFO total_retrans
 
 #ifdef	ENABLE_SSL_LOGGING
 	// SSL Logging (for debug)

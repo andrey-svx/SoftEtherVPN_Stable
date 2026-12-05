@@ -14462,6 +14462,38 @@ UINT SecureRecv(SOCK *sock, void *data, UINT size)
 #endif // UNIX_SOLARIS
 
 		ret = SSL_read(ssl, data, size);
+		{
+			int saved_err = 0;
+#ifndef	OS_WIN32
+			saved_err = errno;
+#endif
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+			if (ret < 0) // OpenSSL version < 3.0.0
+#else
+			if (ret <= 0) // OpenSSL version >= 3.0.0
+#endif
+			{
+				e = SSL_get_error(ssl, ret);
+				if (sock->LastDisconnectReason == 0)
+				{
+					if (e == SSL_ERROR_ZERO_RETURN)
+					{
+						sock->LastDisconnectReason = 1; // peer_fin
+					}
+#ifndef	OS_WIN32
+					else if (e == SSL_ERROR_SYSCALL &&
+						(saved_err == ECONNRESET || saved_err == EPIPE || saved_err == ECONNABORTED || saved_err == ETIMEDOUT))
+					{
+						sock->LastDisconnectReason = 2; // peer_rst
+					}
+					else if (e == SSL_ERROR_SYSCALL && ret == 0)
+					{
+						sock->LastDisconnectReason = 1; // peer_fin
+					}
+#endif
+				}
+			}
+		}
 
 		// Stop the timeout thread
 #ifdef UNIX_SOLARIS
@@ -14475,15 +14507,6 @@ UINT SecureRecv(SOCK *sock, void *data, UINT size)
 			sock->CallingThread = 0;
 		}
 #endif	// OS_UNIX
-
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
-		if (ret < 0) // OpenSSL version < 3.0.0
-#else
-		if (ret <= 0) // OpenSSL version >= 3.0.0
-#endif
-		{
-			e = SSL_get_error(ssl, ret);
-		}
 
 	}
 	Unlock(sock->ssl_lock);
@@ -14573,13 +14596,32 @@ UINT SecureSend(SOCK *sock, void *data, UINT size)
 		}
 
 		ret = SSL_write(ssl, data, size);
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
-		if (ret < 0) // OpenSSL version < 3.0.0
-#else
-		if (ret <= 0) // OpenSSL version >= 3.0.0
-#endif
 		{
-			e = SSL_get_error(ssl, ret);
+			int saved_err = 0;
+#ifndef	OS_WIN32
+			saved_err = errno;
+#endif
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+			if (ret < 0) // OpenSSL version < 3.0.0
+#else
+			if (ret <= 0) // OpenSSL version >= 3.0.0
+#endif
+			{
+				e = SSL_get_error(ssl, ret);
+				if (sock->LastDisconnectReason == 0 && e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE && e != SSL_ERROR_SSL)
+				{
+#ifndef	OS_WIN32
+					if (saved_err == ECONNRESET || saved_err == EPIPE || saved_err == ECONNABORTED)
+					{
+						sock->LastDisconnectReason = 2; // peer_rst
+					}
+					else
+#endif
+					{
+						sock->LastDisconnectReason = 7; // send_error
+					}
+				}
+			}
 		}
 	}
 	Unlock(sock->ssl_lock);
@@ -15507,6 +15549,32 @@ void Disconnect(SOCK *sock)
 				return;
 			}
 			s = sock->socket;
+
+#ifdef	UNIX_LINUX
+			if (s != INVALID_SOCKET && !sock->ListenMode)
+			{
+				struct tcp_info ti;
+				socklen_t ti_len = sizeof(ti);
+				int so_err = 0;
+				socklen_t err_len = sizeof(so_err);
+				Zero(&ti, sizeof(ti));
+				if (getsockopt(s, IPPROTO_TCP, TCP_INFO, &ti, &ti_len) == 0)
+				{
+					sock->LastTcpRttMs = ti.tcpi_rtt / 1000;
+					sock->LastTcpRetrans = ti.tcpi_total_retrans;
+					if (sock->LastDisconnectReason == 0 && ti.tcpi_state == 8) // TCP_CLOSE_WAIT
+					{
+						sock->LastDisconnectReason = 1; // peer_fin
+					}
+				}
+				if (sock->LastDisconnectReason == 0 &&
+					getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &err_len) == 0 &&
+					(so_err == ECONNRESET || so_err == EPIPE || so_err == ECONNABORTED || so_err == ETIMEDOUT))
+				{
+					sock->LastDisconnectReason = 2; // peer_rst
+				}
+			}
+#endif	// UNIX_LINUX
 
 			if (sock->Connected)
 			{

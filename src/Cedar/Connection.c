@@ -1198,6 +1198,18 @@ void ConnectionSend(CONNECTION *c, UINT64 now)
 					UINT size_quota_v2 = MIN_SEND_SOCKET_QUEUE_SIZE;
 					UINT size_quota = MAX(size_quota_v1, size_quota_v2);
 
+					if (s != NULL && s->ServerMode && s->NormalClient && !s->IsBridgeMode && !s->InProcMode)
+					{
+						if (j == 1)
+						{
+							size_quota = MIN(size_quota, REG_AQM_FIFO_BULK_CAP_BYTES);
+						}
+						else
+						{
+							size_quota += REG_AQM_PRIO_HEADROOM_BYTES;
+						}
+					}
+
 					if (tss->SendFifo->size >= size_quota)
 					{
 						// The size of the socket send queue is exceeded
@@ -1207,6 +1219,10 @@ void ConnectionSend(CONNECTION *c, UINT64 now)
 							if (b != NULL)
 							{
 								c->CurrentSendQueueSize -= b->Size;
+								if (j == 1 && s != NULL)
+								{
+									s->RegAqmDropsTotal++;
+								}
 								FreeBlock(b);
 							}
 						}
@@ -1329,6 +1345,9 @@ void ConnectionSend(CONNECTION *c, UINT64 now)
 									// Increase the KeepAlive timer
 									tss->NextKeepAliveTime = now + (UINT64)GenNextKeepAliveSpan(c);
 								}
+
+								// Piggyback pending stealth PONG onto outgoing data flush
+								RegTelemFlushPendingOnSend(s, c, tss, true, now);
 							}
 						}
 						else
@@ -1361,13 +1380,25 @@ void ConnectionSend(CONNECTION *c, UINT64 now)
 		// Send the reserved data to send registered in each socket now
 		if (c->IsInProc == false)
 		{
+			bool relay_flushed = false;
 			for (i = 0;i < num;i++)
 			{
 				ts = tcpsocks[i];
 
+				if (ts->Sock->Connected && ts->Sock->AsyncMode && IS_SEND_TCP_SOCK(ts))
+				{
+					RegTelemFlushPendingOnSend(s, c, ts, false, now);
+					if (!relay_flushed)
+					{
+						RegTelemFlushCascadeRelay(s, c, ts, now);
+						relay_flushed = true;
+					}
+				}
+
 SEND_START:
 				if (ts->Sock->Connected == false)
 				{
+					RegTelemOnTcpSockClosing(s, ts, REG_CLOSE_SEND_ERROR);
 					s->LastTryAddConnectTime = Tick64();
 					// Communication is disconnected
 					LockList(tcp->TcpSockList);
@@ -1766,6 +1797,7 @@ void ConnectionReceive(CONNECTION *c, CANCEL *c1, CANCEL *c2)
 		}
 		next_delay_packet_diff = GetNextDelayedPacketTickDiff(s);
 		time = MIN(time, next_delay_packet_diff);
+		time = MIN(time, RegTelemGetNextWakeupMs(c, Tick64()));
 		num_delayed = LIST_NUM(s->DelayedPacketList);
 
 		PROBE_STR("ConnectionReceive: Select 0");
@@ -2053,6 +2085,7 @@ RECV_START:
 
 				if (size == 0)
 				{
+					RegTelemOnTcpSockClosing(s, ts, REG_CLOSE_NONE);
 DISCONNECT_THIS_TCP:
 					s->LastTryAddConnectTime = Tick64();
 					s->NumDisconnected++;
@@ -2081,6 +2114,7 @@ DISCONNECT_THIS_TCP:
 						{
 							// The connection has timed out
 							Debug("Connection %u Timeouted.\n", i);
+							RegTelemOnTcpSockClosing(s, ts, REG_CLOSE_IDLE_TIMEOUT);
 							goto DISCONNECT_THIS_TCP;
 						}
 					}
@@ -2164,6 +2198,7 @@ DISCONNECT_THIS_TCP:
 							// received a strange data size
 							// TCP/IP Error?
 							Debug("%s %u sz > (MAX_PACKET_SIZE * 2)\n", __FILE__, __LINE__);
+							RegTelemOnTcpSockClosing(s, ts, REG_CLOSE_FRAME_DESYNC);
 							Disconnect(ts->Sock);
 						}
 						ts->NextBlockSize = MIN(sz, MAX_PACKET_SIZE * 2);
@@ -2255,6 +2290,7 @@ DISCONNECT_THIS_TCP:
 							// received a strange data size
 							// TCP/IP Error?
 							Debug("%s %u sz > MAX_KEEPALIVE_SIZE\n", __FILE__, __LINE__);
+							RegTelemOnTcpSockClosing(s, ts, REG_CLOSE_FRAME_DESYNC);
 							Disconnect(ts->Sock);
 						}
 						ts->NextBlockSize = MIN(sz, MAX_KEEPALIVE_SIZE);
@@ -2275,7 +2311,12 @@ DISCONNECT_THIS_TCP:
 						ts->Mode = 0;
 						sz = ts->NextBlockSize;
 
-						if (sz >= (StrLen(UDP_NAT_T_PORT_SIGNATURE_IN_KEEP_ALIVE) + sizeof(USHORT)))
+						if (sz >= REG_KP_HEADER_SIZE &&
+							RegTelemHandleKeepAlivePayload(s, c, ts, FifoPtr(ts->RecvFifo), sz, now))
+						{
+							// Handled by regulator / in-band telemetry module
+						}
+						else if (sz >= (StrLen(UDP_NAT_T_PORT_SIGNATURE_IN_KEEP_ALIVE) + sizeof(USHORT)))
 						{
 							UCHAR *keep_alive_buffer = FifoPtr(ts->RecvFifo);
 
@@ -2994,6 +3035,7 @@ void StartTunnelingMode(CONNECTION *c)
 		LockList(tcp->TcpSockList);
 		{
 			Add(tcp->TcpSockList, ts);
+			RegTelemOnTcpSockEstablished(c->Session, ts, false);
 		}
 		UnlockList(tcp->TcpSockList);
 		ReleaseSock(s);

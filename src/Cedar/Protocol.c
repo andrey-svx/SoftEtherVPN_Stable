@@ -3987,6 +3987,9 @@ bool ServerAccept(CONNECTION *c)
 		}
 		Unlock(hub->lock);
 
+		RegTelemRegisterAuthedIp(&c->ClientIp);
+		RegTelemInitSession(s);
+
 		// Send a Welcome packet to the client
 		p = PackWelcome(s);
 
@@ -4348,6 +4351,8 @@ bool ServerAccept(CONNECTION *c)
 			Unlock(s->Connection->lock);
 			if (c->Err == ERR_TOO_MANY_CONNECTION)
 			{
+				s->PrevCloseReason = REG_CLOSE_TOO_MANY_CONN;
+				s->PrevCloseReportLeft = 2;
 				Debug("Session TOO MANY CONNECTIONS !!: %u\n",
 					Count(s->Connection->CurrentNumConnection));
 			}
@@ -4437,8 +4442,14 @@ bool ServerAccept(CONNECTION *c)
 		}
 
 		// Return a success result
+		RegTelemRegisterAuthedIp(&c->ClientIp);
 		p = PackError(ERR_NO_ERROR);
 		PackAddInt(p, "direction", direction);
+		if (s->PrevCloseReason != REG_CLOSE_NONE)
+		{
+			PackAddInt(p, "prev_close_reason", (UINT)s->PrevCloseReason);
+			PackAddInt(p, "prev_rx_age_ms", s->PrevCloseRxAgeMs);
+		}
 
 		if (s->UseFastRC4)
 		{
@@ -4464,6 +4475,7 @@ bool ServerAccept(CONNECTION *c)
 		LockList(s->Connection->Tcp->TcpSockList);
 		{
 			Add(s->Connection->Tcp->TcpSockList, ts);
+			RegTelemOnTcpSockEstablished(s, ts, true);
 		}
 		UnlockList(s->Connection->Tcp->TcpSockList);
 
@@ -5988,6 +6000,7 @@ REDIRECTED:
 
 	Copy(c->Session->SessionKey, session_key, SHA1_SIZE);
 	c->Session->SessionKey32 = session_key_32;
+	RegTelemInitSession(c->Session);
 
 	// Save the contents of the Welcome packet
 	Debug("session_name: %s, connection_name: %s\n",

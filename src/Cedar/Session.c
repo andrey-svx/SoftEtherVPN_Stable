@@ -516,6 +516,7 @@ void SessionMain(SESSION *s)
 
 					b = NewBlock(packet, packet_size, s->UseCompress ? 1 : 0);
 					b->PriorityQoS = priority;
+					b->EnqueueTick = Tick64();
 
 					if (b->PriorityQoS && c->Protocol == CONNECTION_TCP && s->QoS)
 					{
@@ -535,6 +536,10 @@ void SessionMain(SESSION *s)
 					{
 						c->CurrentSendQueueSize += b->Size;
 						InsertQueue(q, b);
+						if (q == c->SendBlocks)
+						{
+							RegTelemApplySessionAqm(s, c, b->EnqueueTick);
+						}
 					}
 					else
 					{
@@ -567,6 +572,9 @@ void SessionMain(SESSION *s)
 		}
 
 		now = Tick64();
+
+		RegTelemUpdateAdaptiveTimeout(s, now);
+		RegTelemMaybeEmitSlotStat(s, now);
 
 		// Send a block
 		ConnectionSend(c, now);
@@ -679,6 +687,7 @@ void SessionMain(SESSION *s)
 				Debug("** Session Timeouted.\n");
 				s->SessionTimeOuted = true;
 				err = ERR_SESSION_TIMEOUT;
+				RegTelemOnSessionEnding(s, REG_CLOSE_IDLE_TIMEOUT);
 			}
 		}
 
@@ -692,6 +701,7 @@ void SessionMain(SESSION *s)
 	}
 
 CLEANUP:
+	RegTelemOnSessionEnding(s, s->SessionTimeOuted ? REG_CLOSE_IDLE_TIMEOUT : REG_CLOSE_NONE);
 	Debug("Session %s Finishing...\n", s->Name);
 
 	// Remove from the session list of the HUB
@@ -1399,6 +1409,7 @@ void CleanupSession(SESSION *s)
 
 	ReleaseSharedBuffer(s->IpcSessionSharedBuffer);
 
+	RegTelemCleanupSession(s);
 
 	Free(s);
 }

@@ -599,6 +599,7 @@ void StartLink(LINK *k)
 	UnlockLink(k);
 
 	// Connect the client session
+	RegTelemMarkExitNode();
 	pa = LinkGetPacketAdapter();
 	pa->Param = (void *)k;
 	LockLink(k);

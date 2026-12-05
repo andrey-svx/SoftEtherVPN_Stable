@@ -422,12 +422,13 @@ bool CheckDosAttack(LISTENER *r, SOCK *s)
 
 		if (d != NULL)
 		{
+			UINT limit = RegTelemIsAuthedIp(&s->RemoteIP) ? (DOS_TABLE_MAX_LIMIT_PER_IP * 4) : DOS_TABLE_MAX_LIMIT_PER_IP;
 			// There is a entry already
 			// This should mean being under a DOS attack
 			d->LastConnectedTick = Tick64();
 			d->CurrentExpireSpan = MIN(d->CurrentExpireSpan * (UINT64)2, DOS_TABLE_EXPIRES_MAX);
 			d->AccessCount++;
-			if (d->AccessCount > DOS_TABLE_MAX_LIMIT_PER_IP)
+			if (d->AccessCount > limit)
 			{
 				ok = false;
 			}

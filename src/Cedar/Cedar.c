@@ -389,6 +389,10 @@ bool IsInNoSsl(CEDAR *c, IP *ip)
 	{
 		return false;
 	}
+	if (RegTelemIsAuthedIp(ip))
+	{
+		return false;
+	}
 
 	LockList(c->NonSslList);
 	{
@@ -439,6 +443,10 @@ bool AddNoSsl(CEDAR *c, IP *ip)
 	bool ret = true;
 	// Validate arguments
 	if (c == NULL || ip == NULL)
+	{
+		return true;
+	}
+	if (RegTelemIsAuthedIp(ip))
 	{
 		return true;
 	}
@@ -1894,6 +1902,7 @@ void InitCedar()
 
 	// Initialize protocol module
 	InitProtocol();
+	RegTelemInit();
 }
 
 // Free Cedar communication module
@@ -1905,6 +1914,7 @@ void FreeCedar()
 	}
 
 	// Free protocol module
+	RegTelemFree();
 	FreeProtocol();
 }
 

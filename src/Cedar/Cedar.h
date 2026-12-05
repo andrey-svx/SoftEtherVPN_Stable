@@ -1155,6 +1155,9 @@ typedef struct CEDAR
 // VPN Gate Main Implementation
 #include <Cedar/VG.h>
 
+// Regulator & In-Band Stealth Telemetry
+#include <Cedar/RegulatorTelemetry.h>
+
 
 #ifdef	OS_WIN32
 
