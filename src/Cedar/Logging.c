@@ -974,7 +974,7 @@ void WriteServerLog(CEDAR *c, wchar_t *str)
 	{
 		SiWriteSysLog(s, "SERVER_LOG", NULL, str);
 	}
-	else
+	else if (s->SaveDebugLog)
 	{
 		InsertUnicodeRecord(s->Logger, str);
 	}
