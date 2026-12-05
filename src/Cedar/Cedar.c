@@ -1902,6 +1902,7 @@ void InitCedar()
 
 	// Initialize protocol module
 	InitProtocol();
+	StealthKnockInit();
 	RegTelemInit();
 }
 
@@ -1915,6 +1916,7 @@ void FreeCedar()
 
 	// Free protocol module
 	RegTelemFree();
+	StealthKnockFree();
 	FreeProtocol();
 }
 

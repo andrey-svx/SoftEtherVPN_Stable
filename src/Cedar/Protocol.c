@@ -7117,6 +7117,12 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 	while (true)
 	{
 		bool not_found_error = false;
+		bool is_localhost = IsLocalHostIP(&s->RemoteIP);
+		bool strict_mode = (!is_localhost && StealthKnockIsStrict());
+		char clean_path[MAX_SIZE];
+		char host_hdr[256];
+		HTTP_VALUE *hv;
+		UINT qpos;
 
 		num++;
 		if (num > max)
@@ -7140,20 +7146,23 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 			return false;
 		}
 
+		Zero(host_hdr, sizeof(host_hdr));
+		hv = GetHttpValue(h, "Host");
+		if (hv != NULL && hv->Data != NULL)
+		{
+			StrCpy(host_hdr, sizeof(host_hdr), hv->Data);
+		}
+
+		StrCpy(clean_path, sizeof(clean_path), h->Target);
+		qpos = SearchStr(clean_path, "?", 0);
+		if (qpos != INFINITE)
+		{
+			clean_path[qpos] = '\0';
+		}
+
 		if (check_hostname && (StrCmpi(h->Version, "HTTP/1.1") == 0 || StrCmpi(h->Version, "HTTP/1.2") == 0))
 		{
-			HTTP_VALUE *v;
-			char hostname[64];
-
-			Zero(hostname, sizeof(hostname));
-
-			v = GetHttpValue(h, "Host");
-			if (v != NULL)
-			{
-				StrCpy(hostname, sizeof(hostname), v->Data);
-			}
-
-			if (IsEmptyStr(hostname))
+			if (IsEmptyStr(host_hdr))
 			{
 				// Invalid hostname
 				HttpSendInvalidHostname(s, h->Target);
@@ -7164,14 +7173,100 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 			}
 		}
 
-
-
-
 		// Interpret
 		if (StrCmpi(h->Method, "POST") == 0)
 		{
 			// Receive the data since it's POST
 			data_size = GetContentLength(h);
+
+			if (StrCmpi(clean_path, STEALTH_HTTP_INIT_PATH) == 0 && StealthKnockHasKey())
+			{
+				if (data_size >= STEALTH_KNOCK_MIN_BODY && data_size <= STEALTH_KNOCK_MAX_BODY)
+				{
+					bool knock_ok;
+					data = Malloc(data_size);
+					if (RecvAll(s, data, data_size, s->SecureMode) == false)
+					{
+						Zero(data, data_size);
+						Free(data);
+						FreeHttpHeader(h);
+						c->Err = ERR_DISCONNECTED;
+						*error_detail_str = "KNOCK_Recv_Failed";
+						return false;
+					}
+					knock_ok = StealthKnockVerifyInitBody(h->Method, h->Target, host_hdr, data, data_size);
+					Zero(data, data_size);
+					Free(data);
+					if (knock_ok)
+					{
+						s->StealthKnockVerified = true;
+						FreeHttpHeader(h);
+						return true;
+					}
+					HttpSendNginxNotFound(s, false);
+					FreeHttpHeader(h);
+					*error_detail_str = "KNOCK_Auth_Failed";
+					continue;
+				}
+				else if (data_size <= STEALTH_KNOCK_MAX_DRAIN_BYTES)
+				{
+					if (data_size > 0)
+					{
+						data = Malloc(data_size);
+						if (RecvAll(s, data, data_size, s->SecureMode) == false)
+						{
+							Free(data);
+							FreeHttpHeader(h);
+							c->Err = ERR_DISCONNECTED;
+							*error_detail_str = "KNOCK_Drain_Failed";
+							return false;
+						}
+						Free(data);
+					}
+					HttpSendNginxNotFound(s, false);
+					FreeHttpHeader(h);
+					*error_detail_str = "KNOCK_Size_Invalid";
+					continue;
+				}
+				else
+				{
+					HttpSendNginxNotFound(s, false);
+					Disconnect(s);
+					FreeHttpHeader(h);
+					c->Err = ERR_CLIENT_IS_NOT_VPN;
+					*error_detail_str = "KNOCK_Body_TooLarge";
+					return false;
+				}
+			}
+
+			if (strict_mode)
+			{
+				if (data_size > 0 && data_size <= STEALTH_KNOCK_MAX_DRAIN_BYTES)
+				{
+					data = Malloc(data_size);
+					if (RecvAll(s, data, data_size, s->SecureMode) == false)
+					{
+						Free(data);
+						FreeHttpHeader(h);
+						c->Err = ERR_DISCONNECTED;
+						*error_detail_str = "STRICT_Drain_Failed";
+						return false;
+					}
+					Free(data);
+				}
+				HttpSendNginxNotFound(s, false);
+				if (data_size > STEALTH_KNOCK_MAX_DRAIN_BYTES)
+				{
+					Disconnect(s);
+					FreeHttpHeader(h);
+					c->Err = ERR_CLIENT_IS_NOT_VPN;
+					*error_detail_str = "STRICT_Post_TooLarge";
+					return false;
+				}
+				FreeHttpHeader(h);
+				*error_detail_str = "STRICT_Post_Rejected";
+				continue;
+			}
 
 			if (disable_json_api == false)
 			{
@@ -7211,8 +7306,9 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 
 			if ((data_size > MAX_WATERMARK_SIZE || data_size < SizeOfWaterMark()) && (data_size != StrLen(HTTP_VPN_TARGET_POSTDATA)))
 			{
-				// Data is too large
-				HttpSendForbidden(s, h->Target, NULL);
+				// Data is too large or wrong size
+				HttpSendNginxNotFound(s, false);
+				Disconnect(s);
 				FreeHttpHeader(h);
 				c->Err = ERR_CLIENT_IS_NOT_VPN;
 				*error_detail_str = "POST_Recv_TooLong";
@@ -7232,7 +7328,7 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 			if ((StrCmpi(h->Target, vpn_http_target) != 0) || not_found_error)
 			{
 				// Target is invalid
-				HttpSendNotFound(s, h->Target);
+				HttpSendNginxNotFound(s, false);
 				Free(data);
 				FreeHttpHeader(h);
 				*error_detail_str = "POST_Target_Wrong";
@@ -7251,13 +7347,14 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 				else
 				{
 					// WaterMark is incorrect
-					HttpSendForbidden(s, h->Target, NULL);
+					HttpSendNginxNotFound(s, false);
+					Free(data);
 					FreeHttpHeader(h);
 					*error_detail_str = "POST_WaterMark_Error";
 				}
 			}
 		}
-		else if (StrCmpi(h->Method, "OPTIONS") == 0)
+		else if (!strict_mode && StrCmpi(h->Method, "OPTIONS") == 0)
 		{
 			if (disable_json_api == false)
 			{
@@ -7275,8 +7372,10 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 					continue;
 				}
 			}
+			HttpSendNginxNotFound(s, false);
+			FreeHttpHeader(h);
 		}
-		else if (StrCmpi(h->Method, "SSTP_DUPLEX_POST") == 0 && (server->DisableSSTPServer == false || s->IsReverseAcceptedSocket
+		else if (!strict_mode && StrCmpi(h->Method, "SSTP_DUPLEX_POST") == 0 && (server->DisableSSTPServer == false || s->IsReverseAcceptedSocket
 			) &&
 			GetServerCapsBool(server, "b_support_sstp") && GetNoSstp() == false)
 		{
@@ -7308,7 +7407,7 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 			else
 			{
 				// URI is invalid
-				HttpSendNotFound(s, h->Target);
+				HttpSendNginxNotFound(s, false);
 				*error_detail_str = "SSTP_URL_WRONG";
 			}
 
@@ -7316,165 +7415,117 @@ bool ServerDownloadSignature(CONNECTION *c, char **error_detail_str)
 		}
 		else
 		{
-			// This should not be a VPN client, but interpret a bit more
-			if (StrCmpi(h->Method, "GET") != 0 && StrCmpi(h->Method, "HEAD") != 0
-				 && StrCmpi(h->Method, "POST") != 0)
-			{
-				// Unsupported method calls
-				HttpSendNotImplemented(s, h->Method, h->Target, h->Version);
-				*error_detail_str = "HTTP_BAD_METHOD";
-			}
-			else
-			{
+			bool is_head = (StrCmpi(h->Method, "HEAD") == 0);
+			bool is_get = (StrCmpi(h->Method, "GET") == 0);
 
-				if (StrCmpi(h->Target, "/") == 0)
+			if ((is_get || is_head) &&
+				(StrCmpi(clean_path, "/") == 0 || StrCmpi(clean_path, "/index.html") == 0))
+			{
+				*error_detail_str = "HTTP_ROOT";
+				if (!strict_mode && disable_json_api == false)
 				{
-					// Root directory
-					SERVER *s = c->Cedar->Server;
-
-					*error_detail_str = "HTTP_ROOT";
-
+					BUF *b = ReadDump("|wwwroot\\index.html");
+					if (b != NULL)
 					{
-						BUF *b = NULL;
-						
-						if (disable_json_api == false)
-						{
-							b = ReadDump("|wwwroot\\index.html");
-						}
-
-						if (b != NULL)
-						{
-							FreeHttpHeader(h);
-							h = NewHttpHeader("HTTP/1.1", "202", "OK");
-							AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE4));
-							AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-							AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-
-							PostHttp(c->FirstSock, h, b->Buf, b->Size);
-
-							FreeBuf(b);
-						}
-						else
-						{
-							HttpSendForbidden(c->FirstSock, h->Target, "");
-						}
+						FreeHttpHeader(h);
+						h = NewHttpHeader("HTTP/1.1", "200", "OK");
+						AddHttpValue(h, NewHttpValue("Server", "nginx"));
+						AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE4));
+						AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
+						PostHttp(c->FirstSock, h, b->Buf, b->Size);
+						FreeBuf(b);
+						FreeHttpHeader(h);
+						continue;
 					}
 				}
-				else
+				HttpSendNginxRoot(s, is_head);
+				FreeHttpHeader(h);
+				continue;
+			}
+
+			if (!strict_mode && (is_get || is_head))
+			{
+				bool b = false;
+
+				if (c->Cedar->Server != NULL && c->Cedar->Server->UseWebUI)
 				{
-					bool b = false;
-
-					// Show the WebUI if the configuration allow to use the WebUI
-					if (c->Cedar->Server != NULL && c->Cedar->Server->UseWebUI)
+					WU_WEBPAGE *page = WuGetPage(h->Target, c->Cedar->WebUI);
+					if (page != NULL)
 					{
-						WU_WEBPAGE *page;
-
-						// Show the WebUI
-						page = WuGetPage(h->Target, c->Cedar->WebUI);
-
-						if (page != NULL)
-						{
-							PostHttp(s, page->header, page->data, page->size);
-							b = true;
-							WuFreeWebPage(page);
-						}
-
-					}
-
-					if (c->FirstSock->RemoteIP.addr[0] == 127)
-					{
-						if (StrCmpi(h->Target, HTTP_SAITAMA) == 0)
-						{
-							// Saitama (joke)
-							FreeHttpHeader(h);
-							h = NewHttpHeader("HTTP/1.1", "202", "OK");
-							AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE3));
-							AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-							AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-							PostHttp(s, h, Saitama, SizeOfSaitama());
-							b = true;
-						}
-						else if (StartWith(h->Target, HTTP_PICTURES))
-						{
-							BUF *buf;
-
-							// Lots of photos
-							buf = ReadDump("|Pictures.mht");
-
-							if (buf != NULL)
-							{
-								FreeHttpHeader(h);
-								h = NewHttpHeader("HTTP/1.1", "202", "OK");
-								AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE5));
-								AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-								AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-								PostHttp(s, h, buf->Buf, buf->Size);
-								b = true;
-
-								FreeBuf(buf);
-							}
-						}
-					}
-
-					if (b == false)
-					{
-						if (disable_json_api == false)
-						{
-							if (StartWith(h->Target, "/api?") || StartWith(h->Target, "/api/") || StrCmpi(h->Target, "/api") == 0)
-							{
-								c->IsJsonRpc = true;
-								c->Type = CONNECTION_TYPE_ADMIN_RPC;
-
-								JsonRpcProcGet(c, s, h, h->Target);
-
-								if (c->JsonRpcAuthed)
-								{
-									num = 0;
-								}
-
-								FreeHttpHeader(h);
-
-								continue;
-							}
-							else if (StartWith(h->Target, "/admin"))
-							{
-								c->IsJsonRpc = true;
-								c->Type = CONNECTION_TYPE_ADMIN_RPC;
-
-								AdminWebProcGet(c, s, h, h->Target);
-
-								if (c->JsonRpcAuthed)
-								{
-									num = 0;
-								}
-
-								FreeHttpHeader(h);
-
-								continue;
-							}
-						}
-
-						if (false) // TODO
-						{
-							if (StrCmpi(h->Target, "/mvpn") == 0 || StrCmpi(h->Target, "/mvpn/") == 0)
-							{
-								MvpnProcGet(c, s, h, h->Target);
-
-								FreeHttpHeader(h);
-								continue;
-							}
-						}
-					}
-
-					if (b == false)
-					{
-						// Not Found
-						HttpSendNotFound(s, h->Target);
-
-						*error_detail_str = "HTTP_NOT_FOUND";
+						PostHttp(s, page->header, page->data, page->size);
+						b = true;
+						WuFreeWebPage(page);
 					}
 				}
+
+				if (b == false && disable_json_api == false)
+				{
+					if (StartWith(h->Target, "/api?") || StartWith(h->Target, "/api/") || StrCmpi(h->Target, "/api") == 0)
+					{
+						c->IsJsonRpc = true;
+						c->Type = CONNECTION_TYPE_ADMIN_RPC;
+
+						JsonRpcProcGet(c, s, h, h->Target);
+
+						if (c->JsonRpcAuthed)
+						{
+							num = 0;
+						}
+
+						FreeHttpHeader(h);
+						continue;
+					}
+					else if (StartWith(h->Target, "/admin"))
+					{
+						c->IsJsonRpc = true;
+						c->Type = CONNECTION_TYPE_ADMIN_RPC;
+
+						AdminWebProcGet(c, s, h, h->Target);
+
+						if (c->JsonRpcAuthed)
+						{
+							num = 0;
+						}
+
+						FreeHttpHeader(h);
+						continue;
+					}
+				}
+
+				if (b)
+				{
+					FreeHttpHeader(h);
+					continue;
+				}
 			}
+
+			{
+				UINT extra_len = GetContentLength(h);
+				if (extra_len > STEALTH_KNOCK_MAX_DRAIN_BYTES)
+				{
+					HttpSendNginxNotFound(s, is_head);
+					Disconnect(s);
+					FreeHttpHeader(h);
+					c->Err = ERR_CLIENT_IS_NOT_VPN;
+					*error_detail_str = "HTTP_NOT_FOUND";
+					return false;
+				}
+				else if (extra_len > 0)
+				{
+					data = Malloc(extra_len);
+					if (RecvAll(s, data, extra_len, s->SecureMode) == false)
+					{
+						Free(data);
+						FreeHttpHeader(h);
+						c->Err = ERR_DISCONNECTED;
+						return false;
+					}
+					Free(data);
+				}
+			}
+
+			HttpSendNginxNotFound(s, is_head);
+			*error_detail_str = "HTTP_NOT_FOUND";
 			FreeHttpHeader(h);
 		}
 	}
@@ -7486,11 +7537,37 @@ bool ClientUploadSignature(SOCK *s)
 	HTTP_HEADER *h;
 	UINT water_size, rand_size;
 	UCHAR *water;
-	char ip_str[128];
+	char ip_str[256];
 	// Validate arguments
 	if (s == NULL)
 	{
 		return false;
+	}
+
+	if (!IsLocalHostIP(&s->RemoteIP) && StealthKnockHasKey())
+	{
+		UINT knock_size = 0;
+		UCHAR *knock_body;
+
+		StealthFormatHostHeader(s, ip_str, sizeof(ip_str));
+		knock_body = StealthKnockBuildInitBody("POST", STEALTH_HTTP_INIT_PATH, ip_str, &knock_size);
+		if (knock_body != NULL && knock_size > 0)
+		{
+			bool ok;
+			s->UseStealthKnock = true;
+			h = NewHttpHeader("POST", STEALTH_HTTP_INIT_PATH, "HTTP/1.1");
+			AddHttpValue(h, NewHttpValue("Host", ip_str));
+			AddHttpValue(h, NewHttpValue("User-Agent", STEALTH_DEFAULT_USER_AGENT));
+			AddHttpValue(h, NewHttpValue("Accept", "*/*"));
+			AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE2));
+			AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
+
+			ok = PostHttp(s, h, knock_body, knock_size);
+			Zero(knock_body, knock_size);
+			Free(knock_body);
+			FreeHttpHeader(h);
+			return ok;
+		}
 	}
 
 	IPToStr(ip_str, sizeof(ip_str), &s->RemoteIP);
@@ -7498,9 +7575,7 @@ bool ClientUploadSignature(SOCK *s)
 	h = NewHttpHeader("POST", HTTP_VPN_TARGET2, "HTTP/1.1");
 	AddHttpValue(h, NewHttpValue("Host", ip_str));
 	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE3));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-
-
+	AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
 
 	// Generate a watermark
 	rand_size = Rand32() % (HTTP_PACK_RAND_SIZE_MAX * 2);

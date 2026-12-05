@@ -372,6 +372,9 @@ int iconv_close (iconv_t __cd);
 // Network communication
 #include <Mayaqua/Network.h>
 
+// Private Knock-HMAC Handshake & Nginx Camouflage
+#include <Mayaqua/StealthKnock.h>
+
 // TCP/IP
 #include <Mayaqua/TcpIp.h>
 

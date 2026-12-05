@@ -2632,7 +2632,7 @@ void SiLoadInitialConfiguration(SERVER *s)
 	Zero(&k, sizeof(k));
 
 	{
-		k.UseKeepConnect = true;
+		k.UseKeepConnect = false;
 	}
 	k.KeepConnectPort = 80;
 	StrCpy(k.KeepConnectHost, sizeof(k.KeepConnectHost), CLIENT_DEFAULT_KEEPALIVE_HOST);

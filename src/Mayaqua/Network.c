@@ -22783,11 +22783,30 @@ START:
 	}
 
 	if (StrCmpi(h->Method, "POST") != 0 ||
-		StrCmpi(h->Target, HTTP_VPN_TARGET) != 0 ||
 		StrCmpi(h->Version, "HTTP/1.1") != 0)
 	{
 		FreeHttpHeader(h);
 		goto BAD_REQUEST;
+	}
+
+	{
+		bool target_ok = false;
+		if (StrCmpi(h->Target, STEALTH_HTTP_SYNC_PATH) == 0)
+		{
+			target_ok = true;
+		}
+		else if (StrCmpi(h->Target, HTTP_VPN_TARGET) == 0 &&
+			!s->StealthKnockVerified &&
+			(!StealthKnockIsStrict() || IsLocalHostIP(&s->RemoteIP)))
+		{
+			target_ok = true;
+		}
+
+		if (!target_ok)
+		{
+			FreeHttpHeader(h);
+			goto BAD_REQUEST;
+		}
 	}
 
 	v = GetHttpValue(h, "Content-Type");
@@ -22976,8 +22995,6 @@ bool HttpClientSend(SOCK *s, PACK *p)
 		return false;
 	}
 
-	IPToStr(ip_str, sizeof(ip_str), &s->RemoteIP);
-
 	CreateDummyValue(p);
 
 	b = PackToBuf(p);
@@ -22986,14 +23003,26 @@ bool HttpClientSend(SOCK *s, PACK *p)
 		return false;
 	}
 
-	h = NewHttpHeader("POST", HTTP_VPN_TARGET, "HTTP/1.1");
-
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Host", ip_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE2));
+	if (s->UseStealthKnock)
+	{
+		StealthFormatHostHeader(s, ip_str, sizeof(ip_str));
+		h = NewHttpHeader("POST", STEALTH_HTTP_SYNC_PATH, "HTTP/1.1");
+		AddHttpValue(h, NewHttpValue("Host", ip_str));
+		AddHttpValue(h, NewHttpValue("User-Agent", STEALTH_DEFAULT_USER_AGENT));
+		AddHttpValue(h, NewHttpValue("Accept", "*/*"));
+		AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE2));
+		AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
+	}
+	else
+	{
+		IPToStr(ip_str, sizeof(ip_str), &s->RemoteIP);
+		h = NewHttpHeader("POST", HTTP_VPN_TARGET, "HTTP/1.1");
+		GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
+		AddHttpValue(h, NewHttpValue("Date", date_str));
+		AddHttpValue(h, NewHttpValue("Host", ip_str));
+		AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
+		AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE2));
+	}
 
 	ret = PostHttp(s, h, b->Buf, b->Size);
 
@@ -23027,10 +23056,10 @@ bool HttpServerSend(SOCK *s, PACK *p)
 	h = NewHttpHeader("HTTP/1.1", "200", "OK");
 
 	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
+	AddHttpValue(h, NewHttpValue("Server", "nginx"));
 	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
 	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE2));
+	AddHttpValue(h, NewHttpValue("Connection", "keep-alive"));
 
 	ret = PostHttp(s, h, b->Buf, b->Size);
 
@@ -23054,111 +23083,24 @@ void ReplaceUnsafeCharInTarget(char *target){
 // Sending the 400 Bad Request: Invalid Hostname
 bool HttpSendInvalidHostname(SOCK *s, char *method)
 {
-	HTTP_HEADER *h;
-	char date_str[MAX_SIZE];
-	char *str;
-	bool ret;
-	char host[MAX_SIZE];
-	UINT port;
-	// Validate arguments
+	(void)method;
 	if (s == NULL)
 	{
 		return false;
 	}
-
-	// Get the host name
-	//GetMachineName(host, MAX_SIZE);
-	Zero(host, sizeof(host));
-	IPToStr(host, sizeof(host), &s->LocalIP);
-	// Get the port number
-	port = s->LocalPort;
-
-	// Creating a header
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-
-	h = NewHttpHeader("HTTP/1.1", "400", "Bad Request");
-
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE));
-
-	// Creating a Data
-	str = "<h1>Bad Request (Invalid Hostname)</h1>\n";
-
-	// Transmission
-	ret = PostHttp(s, h, str, StrLen(str));
-
-	FreeHttpHeader(h);
-
-	return ret;
+	return HttpSendNginxNotFound(s, false);
 }
 
 // Sending the 501 Not Implemented error
 bool HttpSendNotImplemented(SOCK *s, char *method, char *target, char *version)
 {
-	HTTP_HEADER *h;
-	char date_str[MAX_SIZE];
-	char *str;
-	UINT str_size;
-	char port_str[MAX_SIZE];
-	bool ret;
-	char host[MAX_SIZE];
-	UINT port;
-	// Validate arguments
+	(void)method;
+	(void)version;
 	if (s == NULL || target == NULL)
 	{
 		return false;
 	}
-
-	// Get the host name
-	//GetMachineName(host, MAX_SIZE);
-	Zero(host, sizeof(host));
-	IPToStr(host, sizeof(host), &s->LocalIP);
-	// Get the port number
-	port = s->LocalPort;
-
-	// Creating a header
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-
-	h = NewHttpHeader("HTTP/1.1", "501", "Method Not Implemented");
-
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE));
-
-	// Creating a Data
-	str_size = sizeof(http_501_str) * 2 + StrLen(target) + StrLen(host) + StrLen(method) + StrLen(version);
-	str = Malloc(str_size);
-	StrCpy(str, str_size, http_501_str);
-
-	// TARGET
-	ReplaceUnsafeCharInTarget(target);
-	ReplaceStri(str, str_size, str, "$TARGET$", target);
-
-	// HOST
-	ReplaceStri(str, str_size, str, "$HOST$", host);
-
-	// PORT
-	ToStr(port_str, port);
-	ReplaceStri(str, str_size, str, "$PORT$", port_str);
-
-	// METHOD
-	ReplaceUnsafeCharInTarget(method);
-	ReplaceStri(str, str_size, str, "$METHOD$", method);
-
-	// VERSION
-	ReplaceUnsafeCharInTarget(version);
-	ReplaceStri(str, str_size, str, "$VERSION$", version);
-
-	// Transmission
-	ret = PostHttp(s, h, str, StrLen(str));
-
-	FreeHttpHeader(h);
-	Free(str);
-
-	return ret;
+	return HttpSendNginxNotFound(s, false);
 }
 
 // Sending a HTTP body contents
@@ -23179,6 +23121,7 @@ bool HttpSendBody(SOCK *s, void *data, UINT size, char *contents_type)
 	h = NewHttpHeader("HTTP/1.1", "200", "OK");
 
 	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
+	AddHttpValue(h, NewHttpValue("Server", "nginx"));
 	AddHttpValue(h, NewHttpValue("Date", date_str));
 	AddHttpValue(h, NewHttpValue("Content-Type", contents_type));
 	AddHttpValue(h, NewHttpValue("Cache-Control", "no-cache"));
@@ -23193,178 +23136,32 @@ bool HttpSendBody(SOCK *s, void *data, UINT size, char *contents_type)
 // Sending a 404 Not Found error
 bool HttpSendNotFound(SOCK *s, char *target)
 {
-	HTTP_HEADER *h;
-	char date_str[MAX_SIZE];
-	char *str;
-	UINT str_size;
-	char port_str[MAX_SIZE];
-	bool ret;
-	char host[MAX_SIZE];
-	UINT port;
-	// Validate arguments
 	if (s == NULL || target == NULL)
 	{
 		return false;
 	}
-
-	// Get the host name
-	//GetMachineName(host, MAX_SIZE);
-	Zero(host, sizeof(host));
-	IPToStr(host, sizeof(host), &s->LocalIP);
-	// Get the port number
-	port = s->LocalPort;
-
-	// Creating a header
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-
-	h = NewHttpHeader("HTTP/1.1", "404", "Not Found");
-
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE));
-
-	// Creating a Data
-	str_size = sizeof(http_404_str) * 2 + StrLen(target) + StrLen(host);
-	str = Malloc(str_size);
-	StrCpy(str, str_size, http_404_str);
-
-	// TARGET
-	ReplaceUnsafeCharInTarget(target);
-	ReplaceStri(str, str_size, str, "$TARGET$", target);
-
-	// HOST
-	ReplaceStri(str, str_size, str, "$HOST$", host);
-
-	// PORT
-	ToStr(port_str, port);
-	ReplaceStri(str, str_size, str, "$PORT$", port_str);
-
-	// Transmission
-	ret = PostHttp(s, h, str, StrLen(str));
-
-	FreeHttpHeader(h);
-	Free(str);
-
-	return ret;
+	return HttpSendNginxNotFound(s, false);
 }
 
 // Sending a 500 Server Error
 bool HttpSendServerError(SOCK *s, char *target)
 {
-	HTTP_HEADER *h;
-	char date_str[MAX_SIZE];
-	char *str;
-	UINT str_size;
-	char port_str[MAX_SIZE];
-	bool ret;
-	char host[MAX_SIZE];
-	UINT port;
-	// Validate arguments
 	if (s == NULL || target == NULL)
 	{
 		return false;
 	}
-
-	// Get the host name
-	//GetMachineName(host, MAX_SIZE);
-	Zero(host, sizeof(host));
-	IPToStr(host, sizeof(host), &s->LocalIP);
-	// Get the port number
-	port = s->LocalPort;
-
-	// Creating a header
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-
-	h = NewHttpHeader("HTTP/1.1", "500", "Server Error");
-
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE));
-
-	// Creating a Data
-	str_size = sizeof(http_500_str) * 2 + StrLen(target) + StrLen(host);
-	str = Malloc(str_size);
-	StrCpy(str, str_size, http_500_str);
-
-	// TARGET
-	ReplaceUnsafeCharInTarget(target);
-	ReplaceStri(str, str_size, str, "$TARGET$", target);
-
-	// HOST
-	ReplaceStri(str, str_size, str, "$HOST$", host);
-
-	// PORT
-	ToStr(port_str, port);
-	ReplaceStri(str, str_size, str, "$PORT$", port_str);
-
-	// Transmission
-	ret = PostHttp(s, h, str, StrLen(str));
-
-	FreeHttpHeader(h);
-	Free(str);
-
-	return ret;
+	return HttpSendNginxNotFound(s, false);
 }
 
 // Sending a 403 Forbidden error
 bool HttpSendForbidden(SOCK *s, char *target, char *server_id)
 {
-	HTTP_HEADER *h;
-	char date_str[MAX_SIZE];
-	char *str;
-	UINT str_size;
-	char port_str[MAX_SIZE];
-	bool ret;
-	char host[MAX_SIZE];
-	UINT port;
-	// Validate arguments
+	(void)server_id;
 	if (s == NULL || target == NULL)
 	{
 		return false;
 	}
-
-	// Get the host name
-	//GetMachineName(host, MAX_SIZE);
-	Zero(host, sizeof(host));
-	IPToStr(host, sizeof(host), &s->LocalIP);
-	// Get the port number
-	port = s->LocalPort;
-
-	// Creating a header
-	GetHttpDateStr(date_str, sizeof(date_str), SystemTime64());
-
-	h = NewHttpHeader("HTTP/1.1", "403", "Forbidden");
-
-	AddHttpValue(h, NewHttpValue("Date", date_str));
-	AddHttpValue(h, NewHttpValue("Keep-Alive", HTTP_KEEP_ALIVE));
-	AddHttpValue(h, NewHttpValue("Connection", "Keep-Alive"));
-	AddHttpValue(h, NewHttpValue("Content-Type", HTTP_CONTENT_TYPE));
-
-	// Creating a Data
-	str_size = sizeof(http_403_str) * 2 + StrLen(target) + StrLen(host);
-	str = Malloc(str_size);
-	StrCpy(str, str_size, http_403_str);
-
-	// TARGET
-	ReplaceUnsafeCharInTarget(target);
-	ReplaceStri(str, str_size, str, "$TARGET$", target);
-
-	// HOST
-	ReplaceStri(str, str_size, str, "$HOST$", host);
-
-	// PORT
-	ToStr(port_str, port);
-	ReplaceStri(str, str_size, str, "$PORT$", port_str);
-
-	// Transmission
-	ret = PostHttp(s, h, str, StrLen(str));
-
-	FreeHttpHeader(h);
-	Free(str);
-
-	return ret;
+	return HttpSendNginxNotFound(s, false);
 }
 
 // Get the date and time string for the HTTP header

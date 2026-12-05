@@ -320,6 +320,8 @@ struct SOCK
 	UCHAR LastDisconnectReason;	// Disconnect classification captured before closesocket
 	UINT LastTcpRttMs;			// Final kernel TCP_INFO RTT (ms)
 	UINT LastTcpRetrans;		// Final kernel TCP_INFO total_retrans
+	bool UseStealthKnock;		// Client socket uses stealth knock-v1 + /api/v1/session/* paths
+	bool StealthKnockVerified;	// Server socket authenticated step 1 via knock-v1 HMAC
 
 #ifdef	ENABLE_SSL_LOGGING
 	// SSL Logging (for debug)

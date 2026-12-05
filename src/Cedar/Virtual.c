@@ -789,28 +789,12 @@ void NnIcmpReceived(NATIVE_NAT *t, UINT src_ip, UINT dest_ip, void *data, UINT s
 
 		if (dest_ip == t->PublicIP)
 		{
-			// Respond as soon as the Echo Request is received at the public side interface
-			ICMP_HEADER *ret_icmp;
-			ICMP_ECHO *ret_echo;
-			UINT ret_size = sizeof(ICMP_HEADER) + sizeof(ICMP_ECHO) + payload_size;
-
-			ret_icmp = ZeroMalloc(ret_size);
-			ret_echo = (ICMP_ECHO *)(((UCHAR *)ret_icmp) + sizeof(ICMP_HEADER));
-
-			ret_icmp->Type = ICMP_TYPE_ECHO_RESPONSE;
-			ret_icmp->Code = icmp->Code;
-
-			ret_echo->Identifier = echo->Identifier;
-			ret_echo->SeqNo = echo->SeqNo;
-
-			Copy((UCHAR *)ret_icmp + sizeof(ICMP_HEADER) + sizeof(ICMP_ECHO),
-				payload, payload_size);
-
-			ret_icmp->Checksum = IpChecksum(ret_icmp, ret_size);
-
-			NnIpSendForInternet(t, IP_PROTO_ICMPV4, 0, dest_ip, src_ip, ret_icmp, ret_size, max_l3_size);
-
-			Free(ret_icmp);
+			// Disabled to avoid duplicate (DUP!) TTL=128 Echo Reply alongside host kernel
+			(void)payload;
+			(void)payload_size;
+			(void)echo;
+			(void)max_l3_size;
+			return;
 		}
 	}
 	else
