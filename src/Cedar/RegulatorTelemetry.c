@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <time.h>
 #endif	// OS_UNIX
 
 #define	REG_TELEM_DIR					"/run/softether-telemetry"
@@ -99,6 +100,15 @@ static REG_AUTHED_IP_ENTRY g_authed_ips[REG_AUTHED_IP_CAP];
 
 static const char g_b64u_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static const char g_hex_table[] = "0123456789abcdef";
+
+static UINT RegNowUnixSec(void)
+{
+#ifdef	OS_UNIX
+	return (UINT)time(NULL);
+#else
+	return (UINT)(SystemTime64() / 1000ULL + 32400ULL);
+#endif
+}
 
 static void RegBytesToHexLower(char *dst, const UCHAR *src, UINT len)
 {
@@ -730,7 +740,7 @@ void RegTelemInitSession(SESSION *s)
 		}
 	}
 
-	ts_sec = (UINT)(SystemTime64() / 1000ULL);
+	ts_sec = RegNowUnixSec();
 	Format(line, sizeof(line),
 		"{\"ts\":%u,\"node\":\"%s\",\"ev\":\"sess_start\",\"role\":\"%s\",\"slot\":\"%s\",\"snonce\":\"%s\",\"max_tcp\":%u,\"qos\":%u,\"mss\":%u}",
 		ts_sec,
@@ -786,7 +796,7 @@ void RegTelemOnTcpSockEstablished(SESSION *s, TCPSOCK *ts, bool is_additional)
 		{
 			active_tcp = LIST_NUM(s->Connection->Tcp->TcpSockList);
 		}
-		ts_sec = (UINT)(SystemTime64() / 1000ULL);
+		ts_sec = RegNowUnixSec();
 		Format(line, sizeof(line),
 			"{\"ts\":%u,\"node\":\"%s\",\"ev\":\"sess_add_tcp\",\"role\":\"%s\",\"slot\":\"%s\",\"snonce\":\"%s\",\"cseq\":%u,\"prev_rc\":%u,\"act_tcp\":%u}",
 			ts_sec,
@@ -861,7 +871,7 @@ void RegTelemOnTcpSockClosing(SESSION *s, TCPSOCK *ts, UCHAR explicit_reason)
 	}
 
 	cseq = (ts->ClientConnSeq != 0) ? (UINT)ts->ClientConnSeq : ts->ConnSeq;
-	ts_sec = (UINT)(SystemTime64() / 1000ULL);
+	ts_sec = RegNowUnixSec();
 	Format(line, sizeof(line),
 		"{\"ts\":%u,\"node\":\"%s\",\"ev\":\"sock_close\",\"role\":\"%s\",\"slot\":\"%s\",\"snonce\":\"%s\",\"cseq\":%u,\"reason\":\"%s\",\"rcode\":%u,\"rx_age_ms\":%u,\"life_ms\":%u,\"rtt_ms\":%u,\"retrans\":%u,\"aqm_drops\":%u,\"rem_tcp\":%u}",
 		ts_sec,
@@ -904,7 +914,7 @@ void RegTelemOnSessionEnding(SESSION *s, UCHAR reason)
 
 	now = Tick64();
 	dur_sec = (now > s->CreatedTime && s->CreatedTime != 0) ? ((now - s->CreatedTime) / 1000ULL) : 0;
-	ts_sec = (UINT)(SystemTime64() / 1000ULL);
+	ts_sec = RegNowUnixSec();
 
 	Format(line, sizeof(line),
 		"{\"ts\":%u,\"node\":\"%s\",\"ev\":\"sess_end\",\"role\":\"%s\",\"slot\":\"%s\",\"snonce\":\"%s\",\"reason\":\"%s\",\"rcode\":%u,\"dur_s\":%u,\"disconn\":%u,\"aqm_drops\":%u,\"tx_b\":%I64u,\"rx_b\":%I64u}",
@@ -945,7 +955,7 @@ void RegTelemMaybeEmitSlotStat(SESSION *s, UINT64 now)
 		UnlockList(s->Connection->Tcp->TcpSockList);
 	}
 
-	ts_sec = (UINT)(SystemTime64() / 1000ULL);
+	ts_sec = RegNowUnixSec();
 	Format(line, sizeof(line),
 		"{\"ts\":%u,\"node\":\"%s\",\"ev\":\"slot_stat\",\"slot\":\"%s\",\"snonce\":\"%s\",\"act_tcp\":%u,\"max_tcp\":%u,\"tmo_s\":%u,\"aqm_drops\":%u,\"disconn\":%u,\"tx_b\":%I64u,\"rx_b\":%I64u}",
 		ts_sec,
@@ -1050,7 +1060,7 @@ static void RegQueueClientTelemForCascade(SESSION *s, const UCHAR *blob, UINT bl
 	{
 		// Direct write if client connected straight to exit node
 		char epk_b64[64], nonce_b64[32], ct_b64[2600], line[3000];
-		UINT rx_ts = (UINT)(SystemTime64() / 1000ULL);
+		UINT rx_ts = RegNowUnixSec();
 		RegBase64UrlEncode(epk_b64, sizeof(epk_b64), enc_body, 32);
 		RegBase64UrlEncode(nonce_b64, sizeof(nonce_b64), enc_body + 32, 12);
 		RegBase64UrlEncode(ct_b64, sizeof(ct_b64), enc_body + 44, enc_len - 44);
@@ -1267,7 +1277,7 @@ static void RegHandleRelayTelemFrame(const UCHAR *payload, UINT payload_len, UIN
 	if (completed && g_file_lock != NULL)
 	{
 		char epk_b64[64], nonce_b64[32], ct_b64[2600], line[3000];
-		UINT rx_ts = (UINT)(SystemTime64() / 1000ULL);
+		UINT rx_ts = RegNowUnixSec();
 		RegBase64UrlEncode(epk_b64, sizeof(epk_b64), finished_buf, 32);
 		RegBase64UrlEncode(nonce_b64, sizeof(nonce_b64), finished_buf + 32, 12);
 		RegBase64UrlEncode(ct_b64, sizeof(ct_b64), finished_buf + 44, finished_len - 44);
