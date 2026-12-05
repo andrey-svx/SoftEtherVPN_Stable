@@ -1,6 +1,15 @@
 // SoftEther VPN Source Code - Private Knock-HMAC Handshake & Nginx HTTP Camouflage
 // Apache License, Version 2.0
 
+#include <GlobalConst.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <stdarg.h>
+#include <time.h>
+#include <errno.h>
 #include <Mayaqua/Mayaqua.h>
 
 #ifdef	OS_UNIX
@@ -8,7 +17,6 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <time.h>
 #endif	// OS_UNIX
 
 #define	STEALTH_NONCE_RING_SIZE			2048
